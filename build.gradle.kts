@@ -29,7 +29,7 @@ plugins {
 
 allprojects {
     group = "com.glureau.k2d"
-    version = "0.4.9"
+    version = "0.5.0"
 
     repositories {
         mavenLocal()
