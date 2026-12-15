@@ -32,11 +32,16 @@ internal object Logger : KSPLogger by sharedLogger
 @OptIn(KspExperimental::class)
 class K2DCompiler(private val environment: SymbolProcessorEnvironment) : SymbolProcessor {
 
+    private var invoked = false
+
     init {
         sharedLogger = environment.logger
     }
 
     override fun process(resolver: Resolver): List<KSAnnotated> {
+        if (invoked) return emptyList()
+        invoked = true
+
         val configParamB64 = environment.options["k2d.config"]
 
         val configuration = if (!configParamB64.isNullOrBlank() && configParamB64 != "null") {
@@ -46,12 +51,15 @@ class K2DCompiler(private val environment: SymbolProcessorEnvironment) : SymbolP
             K2DConfiguration()
         }
 
-        val nodeSequence: Sequence<KSNode> = resolver.getNewFiles()
+        // Use getAllFiles() instead of getNewFiles(): K2D writes aggregating outputs, so KSP
+        // deletes previous outputs on incremental builds and expects the full set to be regenerated.
+        val nodeSequence: Sequence<KSNode> = resolver.getAllFiles()
         val aggregatorClassVisitor = AggregatorClassVisitor()
         nodeSequence.forEach { it.accept(aggregatorClassVisitor, Unit) }
 
 
-        resolver.onFileAnnotation(K2DMermaidGraph::class) { annotation, rawAnnotation, packageName ->
+        resolver.onFileAnnotation(K2DMermaidGraph::class) { annotation, rawAnnotation, annotatedFile ->
+            val packageName = annotatedFile?.packageName?.asString()
             val name = annotation.name
             val selectorAnnotation: KSAnnotation = rawAnnotation.getArg(K2DMermaidGraph::symbolSelector)
             val tableConfig = annotation.configuration.toDomain()
@@ -76,12 +84,13 @@ class K2DCompiler(private val environment: SymbolProcessorEnvironment) : SymbolP
             }.toByteArray()
 
 
-            val files = filtered.values.mapNotNull { it.originFile }
+            val files = filtered.values.mapNotNull { it.originFile } + listOfNotNull(annotatedFile)
             environment.writeMarkdown(content, "", name, files)
 
         }
 
-        resolver.onFileAnnotation(K2DMarkdownClassTable::class) { annotation, rawAnnotation, packageName ->
+        resolver.onFileAnnotation(K2DMarkdownClassTable::class) { annotation, rawAnnotation, annotatedFile ->
+            val packageName = annotatedFile?.packageName?.asString()
             val name = runCatching { annotation.name }
                 // If no value passed as parameters, K2 requires to re-define the default value...
                 .getOrElse { "" }
@@ -116,7 +125,8 @@ class K2DCompiler(private val environment: SymbolProcessorEnvironment) : SymbolP
                         packageName = if (name.isBlank()) gClass.packageName else "",
                         // Replacing "." by "·" allow a proper default order (main class then inner classes)
                         fileName = name.ifBlank { gClass.symbolName.replace(".", "·") + "_table" },
-                        dependencies = gClass.originFile?.let { listOf(it) } ?: emptyList())
+                        dependencies = listOfNotNull(gClass.originFile, annotatedFile),
+                    )
                 }
             }
         }
@@ -130,7 +140,7 @@ class K2DCompiler(private val environment: SymbolProcessorEnvironment) : SymbolP
 
     private fun <T : Annotation> Resolver.onFileAnnotation(
         klass: KClass<T>,
-        block: (T, rawAnnotation: KSAnnotation, packageName: String?) -> Unit,
+        block: (T, rawAnnotation: KSAnnotation, file: KSFile?) -> Unit,
     ) {
         getSymbolsWithAnnotation(
             annotationName = klass.qualifiedName!!,
@@ -146,7 +156,7 @@ class K2DCompiler(private val environment: SymbolProcessorEnvironment) : SymbolP
                             .toList()[index]
 
                         Logger.info("[K2D] onFileAnnotation $klass => rawAnnotation=$rawAnnotation")
-                        block(annotation, rawAnnotation, (annotated as? KSFile)?.packageName?.asString())
+                        block(annotation, rawAnnotation, annotated as? KSFile)
                     }
             }
     }
