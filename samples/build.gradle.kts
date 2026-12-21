@@ -1,5 +1,3 @@
-import org.gradle.internal.impldep.org.junit.experimental.categories.Categories.CategoryFilter.include
-
 plugins {
     kotlin("multiplatform")
     id("org.jetbrains.dokka") version "2.1.0"
